@@ -14,14 +14,12 @@ npm run dev              # http://localhost:5173
 | Name | Example | Use |
 |---|---|---|
 | `VITE_API_URL` | `https://api.stainlessbazaar.com` | NestJS base URL, no trailing slash |
-| `VITE_SITE_URL` | `https://stainlessbazaar.com` | "View on site" links |
-| `VITE_CDN_BASE_URL` | `https://cdn.stainlessbazaar.com` | **Required.** Exactly the API's `BLOG_CDN_BASE_URL`. Only images starting with it are kept (same rule as the API). If missing, the app shows a setup error. |
 
 ## Deploy on AWS Amplify
 1. Push this folder to its own Git repo (or a monorepo folder; then set the app root in Amplify).
 2. Amplify console → **Create new app** → **Host web app** → connect the repo and branch.
 3. Amplify picks up `amplify.yml` (build `npm run build`, output `dist`).
-4. **Environment variables**: add `VITE_API_URL` and `VITE_SITE_URL`.
+4. **Environment variables**: add `VITE_API_URL`. Image URLs come from the API (`publicUrl`), so no image or CDN setting is needed here.
 5. **Rewrites and redirects** → add the SPA rule so deep links like `/posts/12` work:
    - Source: `</^[^.]+$|\.(?!(css|gif|ico|jpg|jpeg|js|png|txt|svg|webp|woff|woff2|ttf|map|json)$)([^.]+$)/>`
    - Target: `/index.html`
@@ -29,7 +27,7 @@ npm run dev              # http://localhost:5173
 6. Optional: custom domain, e.g. `blog-studio.stainlessbazaar.com`.
 7. On the API set `BLOG_STUDIO_ORIGIN` to the Amplify URL / custom domain so CORS allows it.
 8. Images are sent to the API (`POST /blog-studio/uploads`, multipart), which stores them in S3 under `blog/`.
-   The bucket needs no CORS rule, but `blog/` must be publicly readable (or behind the CDN in `VITE_CDN_BASE_URL`).
+   The bucket needs no CORS rule, but `blog/` must be publicly readable (or behind the CDN set in the API's `BLOG_CDN_BASE_URL`).
 
 ## How to use
 1. Log in to the CRM, copy your access token, paste it on the Blog Studio login screen.
@@ -50,7 +48,8 @@ Blog Studio then:
    - The `<h1>` that equals the title is removed (the website prints the title); other `h1` → `h2`, `h4–h6` → `h3`, `b` → `strong`, `i` → `em`.
    - All `class`, `style`, `id` and other attributes are removed (except `class="note"` on `aside`, and `width`/`height` on images); `div`/`span`/`section` are unwrapped.
    - Links: `https://stainlessbazaar.com/...` becomes `/...`; other `https://` kept; `http:`, `#`, `mailto:`, `javascript:` links removed (text kept).
-   - Images not uploaded through Blog Studio (other websites) are removed: only `VITE_CDN_BASE_URL/...` images stay.
+   - Images that are not `https://` links are removed. The API then keeps only images from its own host (`BLOG_CDN_BASE_URL`);
+     if it drops any on save, Blog Studio shows a warning with how many.
 4. Shows a yellow list of warnings to fix, then you check **Preview** and save.
 5. On save, every image without a size is loaded once and gets its real `width`/`height` (the website needs them
    to reserve the space). Images added with the **Image** button get their size right away.

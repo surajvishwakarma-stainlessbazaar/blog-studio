@@ -22,7 +22,6 @@ const DROP_WITH_CONTENT = [
 ];
 
 const SITE_HOSTS = ["stainlessbazaar.com", "www.stainlessbazaar.com"];
-const CDN_BASE = (import.meta.env.VITE_CDN_BASE_URL as string | undefined)?.replace(/\/+$/, "") ?? "";
 
 export interface SanitizeResult {
   html: string;
@@ -50,15 +49,16 @@ export function cleanHref(href: string): string | null {
   }
 }
 
-/** False when VITE_CDN_BASE_URL is missing: then no uploaded image can be kept, so the app shows a setup error. */
-export const isCdnConfigured = () => Boolean(CDN_BASE);
-
-// Same rule as the API: only images from BLOG_CDN_BASE_URL (what the upload returns). Anything else the API
-// would delete silently, so it is removed here, with a warning, before the campaigner saves.
+// Only https:// images are kept here (the upload's publicUrl always is one). The API alone decides which host is
+// allowed (its BLOG_CDN_BASE_URL), so the frontend keeps no copy of that value. If the API drops an image anyway,
+// the editor compares what was sent with what came back and warns the campaigner after saving.
 function isAllowedImage(src: string, allowData: boolean): boolean {
   if (allowData && /^data:image\/(webp|jpeg|png);base64,/i.test(src)) return true;
-  return Boolean(CDN_BASE) && src.startsWith(`${CDN_BASE}/`) && !/\s/.test(src);
+  return /^https:\/\//i.test(src) && !/\s/.test(src);
 }
+
+/** Number of <img> tags in an HTML string. */
+export const countImages = (html: string) => new DOMParser().parseFromString(html, "text/html").querySelectorAll("img").length;
 
 function rename(el: Element, tag: string) {
   const next = el.ownerDocument.createElement(tag);
@@ -112,7 +112,7 @@ export function sanitizeBlogHtml(input: string, opts: SanitizeOptions = {}): San
     const src = img.getAttribute("src") ?? "";
     if (!isAllowedImage(src, !!opts.allowDataImages)) {
       img.remove();
-      warnings.add("Images not uploaded through Blog Studio were removed. Upload them with the Image button.");
+      warnings.add("Images that were not https:// links were removed. Upload them with the Image button.");
       return;
     }
     if (!img.getAttribute("alt")?.trim()) warnings.add("Some images have no alt text. Add it before publishing.");

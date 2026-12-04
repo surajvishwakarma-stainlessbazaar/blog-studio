@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
-import { SITE_URL, topicLabel } from "../lib/constants";
+import { /* SITE_URL, */ topicLabel } from "../lib/constants";
 import type { BlogPost } from "../lib/types";
 
 const PAGE_SIZE = 20;
@@ -135,11 +135,12 @@ export function PostsPage() {
                   <td>{fmt(p.date)}</td>
                   <td>{fmt(p.updatedAt)}</td>
                   <td className="actions">
+                    {/* "View" is off for now; turn it back on together with VITE_SITE_URL.
                     {p.status === "published" && (
                       <a href={`${SITE_URL}/blog/${p.slug}`} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">
                         View
                       </a>
-                    )}
+                    )} */}
                     <Link to={`/posts/${p.id}`} className="btn btn-ghost btn-sm">
                       Edit
                     </Link>

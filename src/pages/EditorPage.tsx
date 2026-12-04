@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, isDemo } from "../lib/api";
 import { importHtmlFiles } from "../lib/importHtml";
-import { sanitizeBlogHtml } from "../lib/sanitize";
+import { countImages, sanitizeBlogHtml } from "../lib/sanitize";
 import { fillImageSizes } from "../lib/imageSize";
-import { DEFAULT_AUTHOR, IMAGE_TYPES, LIMITS, PRODUCTS, SITE_URL, SLUG_RE, TOPICS, slugify, today } from "../lib/constants";
+import { DEFAULT_AUTHOR, IMAGE_TYPES, LIMITS, PRODUCTS, /* SITE_URL, */ SLUG_RE, TOPICS, slugify, today } from "../lib/constants";
 import type { BlogPostInput, PostStatus } from "../lib/types";
 import { RichEditor } from "../components/RichEditor";
 import { Preview } from "../components/Preview";
@@ -222,9 +222,16 @@ export function EditorPage() {
       setSavedStatus(status);
       setEverPublished((was) => was || status === "published" || Boolean(res?.publishedAt));
       setNotice({ type: "ok", text: status === "published" ? "Published. The website updates in a few seconds." : "Draft saved." });
+      // The API keeps only images from its own image host. If it dropped any, say so instead of losing them silently.
+      const lostImages = typeof res?.html === "string" ? countImages(next.html) - countImages(res.html) : 0;
+      const lostCover = Boolean(next.cover) && res !== undefined && "cover" in res && !res.cover;
       // What the server's cleaning removed (normally nothing, because the HTML is cleaned here first)
       const items = [
         ...(res?.warnings ?? []),
+        ...(lostImages > 0
+          ? [`The server removed ${lostImages} image(s) from the post: only images uploaded with the Image button are kept. Upload them again, then save.`]
+          : []),
+        ...(lostCover ? ["The server did not keep the cover image. Upload it again in the Cover box, then save."] : []),
         ...(unmeasured ? [`${unmeasured} image(s) could not be loaded to read their size. They still show on the website, but the page may jump while they load. Save again to retry.`] : []),
       ];
       setWarnings(items.length ? { title: "Saved, but check these", items } : null);
@@ -291,11 +298,12 @@ export function EditorPage() {
               importFiles(files);
             }}
           />
+          {/* "View on site" is off for now; turn it back on together with VITE_SITE_URL.
           {savedStatus === "published" && (
             <a className="btn btn-ghost" href={`${SITE_URL}/blog/${post.slug}`} target="_blank" rel="noreferrer">
               View on site
             </a>
-          )}
+          )} */}
           <button className="btn btn-ghost" disabled={saving} onClick={() => save("draft")}>
             {savedStatus === "published" ? "Unpublish" : "Save draft"}
           </button>

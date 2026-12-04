@@ -37,7 +37,8 @@ export const LIMITS = {
 export const IMAGE_TYPES = ["image/webp", "image/jpeg", "image/png"];
 export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const DEFAULT_AUTHOR = "Stainless Bazaar team";
-export const SITE_URL = (import.meta.env.VITE_SITE_URL as string | undefined) ?? "https://stainlessbazaar.com";
+// "View on site" links are off for now (see PostsPage / EditorPage). Turn back on with VITE_SITE_URL.
+// export const SITE_URL = (import.meta.env.VITE_SITE_URL as string | undefined) ?? "https://stainlessbazaar.com";
 
 export const topicLabel = (id: string) => TOPICS.find((t) => t.id === id)?.label ?? id;
 
