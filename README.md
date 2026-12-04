@@ -7,7 +7,7 @@ It calls the NestJS `/blog-studio/*` APIs with the user's **CRM login token** (p
 ```bash
 cp .env.example .env     # set VITE_API_URL
 npm install
-npm run dev              # http://localhost:5174
+npm run dev              # http://localhost:5173
 ```
 
 ## Env vars
@@ -15,6 +15,7 @@ npm run dev              # http://localhost:5174
 |---|---|---|
 | `VITE_API_URL` | `https://api.stainlessbazaar.com` | NestJS base URL, no trailing slash |
 | `VITE_SITE_URL` | `https://stainlessbazaar.com` | "View on site" links |
+| `VITE_CDN_BASE_URL` | `https://cdn.stainlessbazaar.com` | **Required.** Exactly the API's `BLOG_CDN_BASE_URL`. Only images starting with it are kept (same rule as the API). If missing, the app shows a setup error. |
 
 ## Deploy on AWS Amplify
 1. Push this folder to its own Git repo (or a monorepo folder; then set the app root in Amplify).
@@ -43,16 +44,42 @@ Blog Studio then:
 1. Reads the fields from the file's `<head>` (table below) and the first `<h1>` (title).
 2. Uploads every image to S3 (files matched by name with `<img src="...">`, and `data:` images embedded in the file)
    and points the HTML at the uploaded URLs. Images over 300 KB (cover 600 KB) are skipped with a warning.
-3. Cleans the body to the allowlist: `h2 h3 p strong em ul ol li a img table thead tbody tr th td blockquote br`.
-   - Takes only `<article>`, else `<main>`, else `<body>`; drops `head`, `nav`, `header`, `footer`, `aside`, scripts, styles, forms, iframes, svg.
+3. Cleans the body to the allowlist: `h2 h3 p strong em ul ol li a img table thead tbody tr th td blockquote br`, plus the note box `<aside class="note">`.
+   - Takes only `<article>`, else `<main>`, else `<body>`; drops `head`, `nav`, `header`, `footer`, any `aside` that is not `class="note"`, scripts, styles, forms, iframes, svg.
    - The `<h1>` that equals the title is removed (the website prints the title); other `h1` → `h2`, `h4–h6` → `h3`, `b` → `strong`, `i` → `em`.
-   - All `class`, `style`, `id` and other attributes are removed; `div`/`span`/`section` are unwrapped.
+   - All `class`, `style`, `id` and other attributes are removed (except `class="note"` on `aside`, and `width`/`height` on images); `div`/`span`/`section` are unwrapped.
    - Links: `https://stainlessbazaar.com/...` becomes `/...`; other `https://` kept; `http:`, `#`, `mailto:`, `javascript:` links removed (text kept).
-   - Images not uploaded through Blog Studio (other websites) are removed.
+   - Images not uploaded through Blog Studio (other websites) are removed: only `VITE_CDN_BASE_URL/...` images stay.
 4. Shows a yellow list of warnings to fix, then you check **Preview** and save.
+5. On save, every image without a size is loaded once and gets its real `width`/`height` (the website needs them
+   to reserve the space). Images added with the **Image** button get their size right away.
 
 The same cleaning runs again on every save, so the API only ever receives clean HTML in the `html` field
 (as a JSON string in `POST/PATCH /blog-studio/posts`). The API sanitises once more on its side.
+
+### meta.json (optional, recommended)
+Select a `meta.json` together with the HTML and images. Its values win over the `<meta>` tags in the HTML.
+```json
+{
+  "title": "Buying Jindal Stainless material: what to ask for and check",
+  "slug": "jindal-stainless-buying-guide",
+  "summary": "What Jindal Stainless makes, how to name the mill on your order and the checks that apply to any mill-backed stainless steel.",
+  "topic": "buying-guides",
+  "date": "2026-12-24",
+  "author": "Stainless Bazaar team",
+  "cover": "cover.webp",
+  "coverAlt": "A metal coil lifted by a crane inside an industrial hall",
+  "tags": ["Jindal", "mill", "coil", "buying"],
+  "products": ["coil-hr-cr", "sheets"],
+  "seoTitle": "optional",
+  "seoDescription": "optional",
+  "draft": true
+}
+```
+- `slug` is optional: without it the HTML file name is used (if not `post.html`), else the title.
+- `cover` is the file name of an image selected in the same import (or an already-uploaded `https://` URL).
+- `draft` is read but an import always opens as a draft; click **Publish** when ready.
+- Unknown fields are ignored with a warning; topics/products outside the allowed lists are skipped with a warning.
 
 ### HTML file format (give this to Claude)
 | Tag | Fills |
@@ -77,16 +104,23 @@ Write a blog post for Stainless Bazaar as ONE html file. Rules:
   patta, patti, pipes, wire-rods), <meta name="sb:cover" content="cover.webp">, <meta name="sb:cover-alt">.
 - In <body>, inside one <article>: one <h1> with the title, then sections with <h2> (and <h3> if needed).
 - Use only: h1, h2, h3, p, strong, em, ul, ol, li, a, img, table, thead, tbody, tr, th, td, blockquote.
+- For a tip or warning box use <aside class="note"><p>...</p></aside>.
 - No CSS, no classes, no scripts, no divs for layout.
 - Internal links as paths like /buy, /sell, /blog/304-vs-316. External links only https.
 - Images: <img src="file-name.webp" alt="what it shows">, WebP, max 300 KB each (cover 600 KB, 16:10).
 - Short paragraphs, plain Indian English, 600–1200 words.
 ```
 
+## Rules that match the API
+- **Alt text** is required for every image on every save (drafts too): the API deletes an image without alt.
+- **Slug** is locked once the post has ever been published (`publishedAt` set), even after unpublishing.
+- **Errors:** 401 → back to the login screen; 403 → role not allowed; 409 → slug taken; 429 → wait a minute;
+  503 on upload → `BLOG_CDN_BASE_URL` missing on the API; 400 → the API's messages, one per line.
+
 ## API it expects
 | Method | Path |
 |---|---|
-| GET | `/blog-studio/posts?status=&q=&page=&limit=` → `data` = array or `{ list, total }` |
+| GET | `/blog-studio/posts?status=&q=&page=&limit=` → `data` = this page's posts, `pagination.total` = all matches |
 | GET | `/blog-studio/posts/:id` |
 | POST | `/blog-studio/posts` |
 | PATCH | `/blog-studio/posts/:id` |

@@ -1,20 +1,14 @@
 // Talks to the NestJS blog-studio APIs with the CRM login token (Authorization: Bearer).
 // The token lives in sessionStorage only: it is gone when the tab closes.
 
-import type { BlogPost, BlogPostInput, PostListResult, UploadKind } from "./types";
+import type { BlogPost, BlogPostInput, BlogPostUpdate, PostListResult, UploadKind } from "./types";
+import { ApiError } from "./errors";
 import { DEMO_TOKEN, mockApi } from "./mockApi";
 
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, "") ?? "";
 const TOKEN_KEY = "sb_blog_token";
 
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
+export { ApiError };
 
 export const tokenStore = {
   get: (): string | null => {
@@ -46,18 +40,39 @@ export const setUnauthorizedHandler = (fn: () => void) => {
   onUnauthorized = fn;
 };
 
-async function request<T>(path: string, init: RequestInit = {}, token = tokenStore.get()): Promise<T> {
-  if (!API_URL) throw new ApiError("VITE_API_URL is not set.", 0);
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init.headers,
-    },
-  });
+/** The API's response envelope (global TransformInterceptor). */
+interface Envelope<T> {
+  statusCode?: number;
+  message?: string | string[];
+  data?: T;
+  pagination?: { total?: number; page?: number; pageParRecord?: number } | null;
+}
 
-  let body: { message?: string | string[]; data?: unknown } | null = null;
+// Plain-language messages for statuses whose API text is not meant for campaigners
+const STATUS_TEXT: Record<number, string> = {
+  403: "Your CRM role is not allowed to manage blogs. Ask an admin for Admin, Super Admin or Management access.",
+  413: "The post is too large to save.",
+  429: "Too many requests. Wait a minute and try again.",
+  503: "Image uploads are not set up on the server yet (BLOG_CDN_BASE_URL is missing). Tell the tech team.",
+};
+
+async function requestEnvelope<T>(path: string, init: RequestInit = {}, token = tokenStore.get()): Promise<Envelope<T>> {
+  if (!API_URL) throw new ApiError("VITE_API_URL is not set.", 0);
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init.headers,
+      },
+    });
+  } catch {
+    throw new ApiError("Cannot reach the server. Check your internet connection and try again.", 0);
+  }
+
+  let body: Envelope<T> | null = null;
   try {
     body = await res.json();
   } catch {
@@ -65,19 +80,17 @@ async function request<T>(path: string, init: RequestInit = {}, token = tokenSto
   }
 
   if (!res.ok) {
-    const msg = Array.isArray(body?.message) ? body!.message.join(", ") : body?.message;
     if (res.status === 401) onUnauthorized();
-    throw new ApiError(msg || `Request failed (${res.status})`, res.status);
+    // 400 validation errors come as a list; show each on its own line
+    const apiMsg = Array.isArray(body?.message) ? body!.message.join("\n") : body?.message;
+    const msg = STATUS_TEXT[res.status] ?? apiMsg ?? `Request failed (${res.status})`;
+    throw new ApiError(msg, res.status);
   }
-  return body?.data as T;
+  return body ?? {};
 }
 
-// The list endpoint may return a bare array or { list, total }; normalise both
-function toListResult(data: unknown): PostListResult {
-  if (Array.isArray(data)) return { list: data as BlogPost[], total: data.length };
-  const d = (data ?? {}) as { list?: BlogPost[]; items?: BlogPost[]; total?: number; count?: number };
-  const list = d.list ?? d.items ?? [];
-  return { list, total: d.total ?? d.count ?? list.length };
+async function request<T>(path: string, init: RequestInit = {}, token = tokenStore.get()): Promise<T> {
+  return (await requestEnvelope<T>(path, init, token)).data as T;
 }
 
 const realApi = {
@@ -89,7 +102,10 @@ const realApi = {
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== "") qs.set(k, String(v));
     });
-    return toListResult(await request<unknown>(`/blog-studio/posts?${qs}`));
+    // data = this page's posts; pagination.total = all matching posts (server-side paging)
+    const res = await requestEnvelope<BlogPost[]>(`/blog-studio/posts?${qs}`);
+    const list = Array.isArray(res.data) ? res.data : [];
+    return { list, total: res.pagination?.total ?? list.length } satisfies PostListResult;
   },
 
   getPost: (id: string | number) => request<BlogPost>(`/blog-studio/posts/${id}`),
@@ -97,7 +113,7 @@ const realApi = {
   createPost: (input: BlogPostInput) =>
     request<BlogPost>("/blog-studio/posts", { method: "POST", body: JSON.stringify(input) }),
 
-  updatePost: (id: string | number, input: Partial<BlogPostInput>) =>
+  updatePost: (id: string | number, input: BlogPostUpdate) =>
     request<BlogPost>(`/blog-studio/posts/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
 
   deletePost: (id: string | number) => request<unknown>(`/blog-studio/posts/${id}`, { method: "DELETE" }),

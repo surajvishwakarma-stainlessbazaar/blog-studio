@@ -25,7 +25,12 @@ export interface BlogPost extends BlogPostInput {
   publishedAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
+  /** Create/update answers only: what the server's HTML cleaning removed. */
+  warnings?: string[];
 }
+
+/** PATCH body: any field, plus the updatedAt the editor loaded (409 if someone else saved since). */
+export type BlogPostUpdate = Partial<BlogPostInput> & { expectedUpdatedAt?: string };
 
 export interface PostListResult {
   list: BlogPost[];

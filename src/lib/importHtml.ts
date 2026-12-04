@@ -1,6 +1,7 @@
 // Turns an HTML file made by the campaign team (usually with Claude) into post fields.
 //
-// The campaigner selects the .html file, plus any images it uses (same names as in <img src>).
+// The campaigner selects the .html file, optionally meta.json (fields; wins over <meta> tags), plus any images
+// it uses (same names as in <img src>).
 // Images are uploaded to S3 through the API; data: images inside the file are uploaded too.
 // Optional <meta> tags fill the side panel (see README "HTML file format"):
 //   <title>, <meta name="description">, <meta name="keywords">, <meta name="sb:slug">,
@@ -41,50 +42,118 @@ const list = (value?: string) =>
     .map((v) => v.trim().toLowerCase())
     .filter(Boolean);
 
+/** meta.json sent with the post (same format as the old content/blog/<slug>/meta.json). */
+interface MetaJson {
+  title?: string;
+  slug?: string;
+  summary?: string;
+  topic?: string;
+  date?: string;
+  author?: string;
+  cover?: string | null;
+  coverAlt?: string;
+  tags?: string[];
+  products?: string[];
+  seoTitle?: string;
+  seoDescription?: string;
+  draft?: boolean;
+}
+
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+const strList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean) : undefined);
+
+async function readMetaJson(file: File | undefined, warnings: string[]): Promise<MetaJson> {
+  if (!file) return {};
+  if (file.size > 64 * 1024) throw new Error(`${file.name} is too large for a meta file.`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await file.text());
+  } catch {
+    throw new Error(`${file.name} is not valid JSON. Check commas and quotes.`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${file.name} must be a JSON object { ... }.`);
+  const o = raw as Record<string, unknown>;
+  const known = ["title", "slug", "summary", "topic", "date", "author", "cover", "coverAlt", "tags", "products", "seoTitle", "seoDescription", "draft"];
+  const unknown = Object.keys(o).filter((k) => !known.includes(k));
+  if (unknown.length) warnings.push(`${file.name}: ignored unknown fields ${unknown.join(", ")}.`);
+  return {
+    title: str(o.title),
+    slug: str(o.slug)?.toLowerCase(),
+    summary: str(o.summary),
+    topic: str(o.topic),
+    date: str(o.date),
+    author: str(o.author),
+    cover: str(o.cover),
+    coverAlt: str(o.coverAlt),
+    tags: strList(o.tags),
+    products: strList(o.products)?.map((p) => p.toLowerCase()),
+    seoTitle: str(o.seoTitle),
+    seoDescription: str(o.seoDescription),
+    draft: typeof o.draft === "boolean" ? o.draft : undefined,
+  };
+}
+
 export async function importHtmlFiles(files: File[]): Promise<ImportResult> {
   const htmlFile = files.find((f) => /\.html?$/i.test(f.name) || f.type === "text/html");
-  if (!htmlFile) throw new Error("Choose the .html file of the post (and its images, if any).");
+  if (!htmlFile) throw new Error("Choose the .html file of the post (and its meta.json and images, if any).");
   if (htmlFile.size > MAX_HTML_FILE) throw new Error("The HTML file is larger than 1 MB. Remove embedded images and add them as separate files.");
 
   const warnings: string[] = [];
+  const jsonFiles = files.filter((f) => /\.json$/i.test(f.name) || f.type === "application/json");
+  if (jsonFiles.length > 1) warnings.push(`More than one JSON file selected: only ${jsonFiles[0].name} was read.`);
+  const mj = await readMetaJson(jsonFiles[0], warnings);
   const images = new Map(files.filter((f) => IMAGE_TYPES.includes(f.type)).map((f) => [f.name.toLowerCase(), f]));
   const usedImages = new Set<string>();
   const doc = new DOMParser().parseFromString(await htmlFile.text(), "text/html");
 
-  // ---- Fields from the head / first heading
+  // ---- Fields: meta.json wins, then the HTML <meta> tags, then the first heading
   const h1 = doc.querySelector("h1")?.textContent?.trim();
-  const title = (h1 || doc.title || "").trim().slice(0, LIMITS.title) || undefined;
+  const htmlTitle = (h1 || doc.title || "").trim() || undefined;
+  const title = (mj.title ?? htmlTitle)?.slice(0, LIMITS.title);
+  if ((mj.title?.length ?? 0) > LIMITS.title) warnings.push(`Title was cut to ${LIMITS.title} characters.`);
   const fields: Partial<BlogPostInput> = {};
   if (title) fields.title = title;
 
-  const summary = meta(doc, "description") ?? meta(doc, "og:description");
-  if (summary) fields.summary = summary.slice(0, LIMITS.summary);
-  else warnings.push('No <meta name="description"> found: write the summary yourself.');
+  const summary = mj.summary ?? meta(doc, "description") ?? meta(doc, "og:description");
+  if (summary) {
+    fields.summary = summary.slice(0, LIMITS.summary);
+    if (summary.length > LIMITS.summary) warnings.push(`Summary was cut to ${LIMITS.summary} characters.`);
+  } else warnings.push('No summary found (meta.json "summary" or <meta name="description">): write it yourself.');
 
-  const slug = meta(doc, "sb:slug")?.toLowerCase();
-  if (slug && SLUG_RE.test(slug)) fields.slug = slug;
+  // Slug: meta.json, sb:slug, the HTML file name (when it is not just "post"), else from the title
+  const fileSlug = htmlFile.name.replace(/\.html?$/i, "").toLowerCase();
+  const slug = [mj.slug, meta(doc, "sb:slug")?.toLowerCase(), fileSlug !== "post" && fileSlug !== "index" ? fileSlug : undefined].find(
+    (s) => s && SLUG_RE.test(s),
+  );
+  if (slug) fields.slug = slug;
   else if (title) fields.slug = slugify(title);
 
-  const topic = meta(doc, "sb:topic");
+  const topic = mj.topic ?? meta(doc, "sb:topic");
   if (topic && TOPICS.some((t) => t.id === topic)) fields.topic = topic;
   else if (topic) warnings.push(`Topic "${topic}" is not one of the allowed topics: choose it in the side panel.`);
 
-  const products = list(meta(doc, "sb:products"));
+  const products = mj.products ?? list(meta(doc, "sb:products"));
   const okProducts = products.filter((p) => PRODUCTS.some((x) => x.id === p));
   if (okProducts.length) fields.products = okProducts;
-  if (okProducts.length < products.length) warnings.push("Some products in sb:products are not allowed and were skipped.");
+  if (okProducts.length < products.length) warnings.push(`Products not allowed and skipped: ${products.filter((p) => !okProducts.includes(p)).join(", ")}.`);
 
-  const tags = list(meta(doc, "keywords")).map((t) => t.slice(0, LIMITS.tag));
-  if (tags.length) fields.tags = Array.from(new Set(tags)).slice(0, LIMITS.tags);
+  // meta.json tags keep their case ("Jindal"); keyword tags from <meta> are lower case
+  const tags = (mj.tags ?? list(meta(doc, "keywords"))).map((t) => t.slice(0, LIMITS.tag));
+  const uniqueTags = tags.filter((t, i) => tags.findIndex((x) => x.toLowerCase() === t.toLowerCase()) === i);
+  if (uniqueTags.length) fields.tags = uniqueTags.slice(0, LIMITS.tags);
+  if (uniqueTags.length > LIMITS.tags) warnings.push(`Only the first ${LIMITS.tags} tags were kept.`);
 
-  const date = meta(doc, "sb:date");
+  const date = mj.date ?? meta(doc, "sb:date");
   if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) fields.date = date;
-  const author = meta(doc, "sb:author");
+  else if (date) warnings.push(`Date "${date}" is not YYYY-MM-DD: pick it in the side panel.`);
+  const author = mj.author ?? meta(doc, "sb:author");
   if (author) fields.author = author.slice(0, 80);
-  const seoTitle = meta(doc, "sb:seo-title");
+  const seoTitle = mj.seoTitle ?? meta(doc, "sb:seo-title");
   if (seoTitle) fields.seoTitle = seoTitle.slice(0, LIMITS.seoTitle);
-  const seoDescription = meta(doc, "sb:seo-description");
+  const seoDescription = mj.seoDescription ?? meta(doc, "sb:seo-description");
   if (seoDescription) fields.seoDescription = seoDescription.slice(0, LIMITS.seoDescription);
+  // Import never publishes: the post is always saved as a draft first, whatever "draft" says
+  if (mj.draft === false) warnings.push('meta.json says "draft": false. Imported posts open as drafts; click Publish when ready.');
 
   // ---- Images: upload each one once and point the HTML at the uploaded URL
   let uploaded = 0;
@@ -108,18 +177,21 @@ export async function importHtmlFiles(files: File[]): Promise<ImportResult> {
     }
   };
 
-  const coverName = meta(doc, "sb:cover");
-  if (coverName) {
+  const coverName = mj.cover ?? meta(doc, "sb:cover");
+  if (coverName && /^https:\/\//i.test(coverName)) {
+    fields.cover = coverName; // already uploaded (e.g. re-import of an exported post)
+    fields.coverAlt = mj.coverAlt ?? meta(doc, "sb:cover-alt") ?? "";
+  } else if (coverName) {
     const file = images.get(baseName(coverName));
     if (file) {
       usedImages.add(file.name.toLowerCase());
       const url = await upload(file, "cover");
       if (url) {
         fields.cover = url;
-        fields.coverAlt = meta(doc, "sb:cover-alt") ?? "";
+        fields.coverAlt = mj.coverAlt ?? meta(doc, "sb:cover-alt") ?? "";
         if (!fields.coverAlt) warnings.push("Add alt text for the cover image.");
       }
-    } else warnings.push(`Cover image "${coverName}" was not selected with the HTML file.`);
+    } else warnings.push(`Cover image "${coverName}" was not selected with the HTML file. Select it too, or upload it in the Cover box.`);
   }
 
   const root = pickArticleRoot(doc);

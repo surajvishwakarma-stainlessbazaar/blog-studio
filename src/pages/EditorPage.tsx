@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, isDemo } from "../lib/api";
 import { importHtmlFiles } from "../lib/importHtml";
 import { sanitizeBlogHtml } from "../lib/sanitize";
+import { fillImageSizes } from "../lib/imageSize";
 import { DEFAULT_AUTHOR, IMAGE_TYPES, LIMITS, PRODUCTS, SITE_URL, SLUG_RE, TOPICS, slugify, today } from "../lib/constants";
 import type { BlogPostInput, PostStatus } from "../lib/types";
 import { RichEditor } from "../components/RichEditor";
@@ -39,10 +40,10 @@ function validate(p: BlogPostInput, publishing: boolean): Errors {
   if (p.cover && !p.coverAlt?.trim()) e.coverAlt = "Describe the cover image.";
   if (!p.html.trim()) e.html = "Write the post.";
   else if (new Blob([p.html]).size > LIMITS.htmlBytes) e.html = "The post is too long (max 200 KB of text).";
-  if (publishing) {
-    if (!/<h2[\s>]/i.test(p.html)) e.html = "Add at least one H2 heading (it builds the 'In this post' box).";
-    if (/<img(?![^>]*\balt="[^"]+")[^>]*>/i.test(p.html)) e.html = "Every image in the post needs alt text.";
-  }
+  if (publishing && !/<h2[\s>]/i.test(p.html)) e.html = "Add at least one H2 heading (it builds the 'In this post' box).";
+  // Checked on every save, drafts too: the API deletes an <img> without alt text, so the image would be lost
+  const noAlt = (p.html.match(/<img(?![^>]*\balt="[^"]*\S[^"]*")[^>]*>/gi) ?? []).length;
+  if (noAlt) e.html = `${noAlt} image(s) in the post have no alt text. Select the image, delete it and add it again with alt text.`;
   return e;
 }
 
@@ -56,16 +57,21 @@ export function EditorPage() {
 
   const [post, setPost] = useState<BlogPostInput>(EMPTY);
   const [savedStatus, setSavedStatus] = useState<PostStatus>("draft");
+  // Same rule as the API: the slug is locked once the post has ever been published (publishedAt set), even after unpublishing
+  const [everPublished, setEverPublished] = useState(false);
   const [slugTouched, setSlugTouched] = useState(false);
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
-  const [notice, setNotice] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ type: "ok" | "error"; text: string; reload?: boolean } | null>(null);
   const [tab, setTab] = useState<"write" | "preview">("write");
   const [tagInput, setTagInput] = useState("");
   const [uploadingCover, setUploadingCover] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  // Yellow box: what the import changed, or what the server removed on save
+  const [warnings, setWarnings] = useState<{ title: string; items: string[] } | null>(null);
+  // updatedAt of the post as last loaded or saved; sent as expectedUpdatedAt
+  const loadedUpdatedAt = useRef<string | undefined>(undefined);
   const importRef = useRef<HTMLInputElement>(null);
   const saved = useRef(snapshot(EMPTY));
 
@@ -94,8 +100,10 @@ export function EditorPage() {
         };
         setPost(loaded);
         setSavedStatus(loaded.status);
+        setEverPublished(Boolean(p.publishedAt) || loaded.status === "published");
         setSlugTouched(true);
         saved.current = snapshot(loaded);
+        loadedUpdatedAt.current = p.updatedAt;
       })
       .catch((err) => setNotice({ type: "error", text: (err as Error).message }))
       .finally(() => alive && setLoading(false));
@@ -119,7 +127,7 @@ export function EditorPage() {
   };
 
   const onTitle = (title: string) => {
-    setPost((p) => ({ ...p, title, slug: slugTouched || savedStatus === "published" ? p.slug : slugify(title) }));
+    setPost((p) => ({ ...p, title, slug: slugTouched || everPublished ? p.slug : slugify(title) }));
     setErrors((e) => ({ ...e, title: undefined, slug: undefined }));
   };
 
@@ -159,14 +167,14 @@ export function EditorPage() {
     if (post.html.trim() && !confirm("Replace the current post content with the imported file?")) return;
     setImporting(true);
     setNotice(null);
-    setImportWarnings([]);
+    setWarnings(null);
     try {
       const { fields, warnings, uploaded } = await importHtmlFiles(files);
-      if (savedStatus === "published") delete fields.slug; // links to a live post must keep working
+      if (everPublished) delete fields.slug; // links to a live post must keep working
       else if (fields.slug) setSlugTouched(true);
       setPost((p) => ({ ...p, ...fields }));
       setErrors({});
-      setImportWarnings(warnings);
+      setWarnings(warnings.length ? { title: "Check these after the import", items: warnings } : null);
       setNotice({
         type: "ok",
         text: `Imported ${files.find((f) => /\.html?$/i.test(f.name))?.name ?? "file"}${uploaded ? ` and uploaded ${uploaded} image(s)` : ""}. Check the fields, then Preview and save.`,
@@ -182,7 +190,9 @@ export function EditorPage() {
   const save = async (status: PostStatus) => {
     // Always send cleaned HTML: same allowlist as the API and website
     const { html: cleanHtml } = sanitizeBlogHtml(post.html, { allowDataImages: isDemo() });
-    const next = { ...post, html: cleanHtml, status };
+    // Every image gets its pixel size (the website needs it); images added without one are measured now
+    const { html: sizedHtml, unmeasured } = await fillImageSizes(cleanHtml);
+    const next = { ...post, html: sizedHtml, status };
     const errs = validate(next, status === "published");
     setErrors(errs);
     if (Object.keys(errs).length) {
@@ -202,15 +212,31 @@ export function EditorPage() {
       seoDescription: next.seoDescription || null,
     };
     try {
-      const res = isNew ? await api.createPost(body) : await api.updatePost(id!, body);
+      // expectedUpdatedAt: the API refuses (409) if someone else saved this post after we loaded it
+      const res = isNew
+        ? await api.createPost(body)
+        : await api.updatePost(id!, { ...body, expectedUpdatedAt: loadedUpdatedAt.current });
+      loadedUpdatedAt.current = res?.updatedAt ?? loadedUpdatedAt.current;
       saved.current = snapshot(next);
       setPost(next);
       setSavedStatus(status);
+      setEverPublished((was) => was || status === "published" || Boolean(res?.publishedAt));
       setNotice({ type: "ok", text: status === "published" ? "Published. The website updates in a few seconds." : "Draft saved." });
+      // What the server's cleaning removed (normally nothing, because the HTML is cleaned here first)
+      const items = [
+        ...(res?.warnings ?? []),
+        ...(unmeasured ? [`${unmeasured} image(s) could not be loaded to read their size. They still show on the website, but the page may jump while they load. Save again to retry.`] : []),
+      ];
+      setWarnings(items.length ? { title: "Saved, but check these", items } : null);
       if (isNew && res?.id !== undefined) navigate(`/posts/${res.id}`, { replace: true });
     } catch (err) {
       const msg = (err as Error).message;
-      if (err instanceof ApiError && err.status === 409) setErrors((e) => ({ ...e, slug: "This slug is already used." }));
+      const conflict = err instanceof ApiError && err.status === 409;
+      if (conflict && /someone else/i.test(msg)) {
+        setNotice({ type: "error", text: `${msg}\nCopy anything you want to keep first: reloading replaces your changes.`, reload: true });
+        return;
+      }
+      if (conflict) setErrors((e) => ({ ...e, slug: "This slug is already used." }));
       setNotice({ type: "error", text: msg });
     } finally {
       setSaving(false);
@@ -234,7 +260,7 @@ export function EditorPage() {
     </small>
   );
 
-  const slugLocked = savedStatus === "published";
+  const slugLocked = everPublished;
   const statusText = useMemo(() => (savedStatus === "published" ? "Published" : "Draft"), [savedStatus]);
 
   if (loading) return <p className="muted">Loading post…</p>;
@@ -250,15 +276,15 @@ export function EditorPage() {
           <span className={`badge badge-${savedStatus}`}>{statusText}</span> {dirty && <span className="muted">· Unsaved changes</span>}
         </div>
         <div className="head-actions">
-          <button className="btn btn-ghost" disabled={importing || saving} onClick={() => importRef.current?.click()} title="Select the .html file and its images together">
-            {importing ? "Importing…" : "Import HTML file"}
+          <button className="btn btn-ghost" disabled={importing || saving} onClick={() => importRef.current?.click()} title="Select post.html, meta.json and the images together">
+            {importing ? "Importing…" : "Import HTML + meta.json"}
           </button>
           <input
             ref={importRef}
             type="file"
             multiple
             hidden
-            accept=".html,.htm,text/html,image/webp,image/jpeg,image/png"
+            accept=".html,.htm,.json,text/html,application/json,image/webp,image/jpeg,image/png"
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               e.target.value = "";
@@ -279,17 +305,28 @@ export function EditorPage() {
         </div>
       </div>
 
-      {notice && <div className={`alert alert-${notice.type}`}>{notice.text}</div>}
-      {importWarnings.length > 0 && (
+      {notice && (
+        <div className={`alert alert-${notice.type}`}>
+          {notice.text}
+          {notice.reload && (
+            <div>
+              <button className="btn btn-ghost btn-sm reload-btn" onClick={() => window.location.reload()}>
+                Reload the latest version
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {warnings && (
         <div className="alert alert-warn">
           <div className="warn-head">
-            <strong>Check these after the import</strong>
-            <button className="link-btn" onClick={() => setImportWarnings([])}>
+            <strong>{warnings.title}</strong>
+            <button className="link-btn" onClick={() => setWarnings(null)}>
               Dismiss
             </button>
           </div>
           <ul>
-            {importWarnings.map((w) => (
+            {warnings.items.map((w) => (
               <li key={w}>{w}</li>
             ))}
           </ul>
@@ -350,7 +387,7 @@ export function EditorPage() {
                     }}
                   />
                 </div>
-                {slugLocked && <small className="muted">Locked after publishing so links keep working.</small>}
+                {slugLocked && <small className="muted">Locked because this post has been published, so its link keeps working.</small>}
                 {errors.slug && <em className="err">{errors.slug}</em>}
               </label>
 

@@ -20,7 +20,7 @@ export function LoginPage({ onLogin, expired }: { onLogin: (token: string) => vo
       const status = err instanceof ApiError ? err.status : 0;
       setError(
         status === 401
-          ? "This token is not valid or has expired. Log in to the CRM and copy a fresh token."
+          ? `This token is not valid or has expired (server says: ${(err as Error).message}). Log in to the CRM and copy a fresh token.`
           : status === 403
             ? "Your CRM role is not allowed to manage blogs."
             : (err as Error).message,

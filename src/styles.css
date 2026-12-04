@@ -80,7 +80,7 @@ h3 { font-size: 14px; margin: 0 0 12px; }
 .prefix-input .input { border: 0; border-radius: 0; }
 .prefix-input .input:disabled { background: #fafafa; color: var(--muted); }
 
-.alert { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; }
+.alert { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; white-space: pre-line; }
 .alert-error { background: var(--red-soft); color: var(--red-dark); }
 .alert-ok { background: var(--green-soft); color: var(--green); }
 .alert-warn { background: #fff7e6; color: #7a4b00; border: 1px solid #f5d9a0; }
@@ -148,6 +148,9 @@ h3 { font-size: 14px; margin: 0 0 12px; }
 .prose ul, .prose ol { padding-left: 1.3em; }
 .prose ul li::marker { color: var(--red); }
 .prose a { color: var(--red); text-decoration: underline; }
+/* Note box, like the website's: yellow, with a bar on the left */
+.prose aside.note { margin: 0 0 1em; padding: 10px 14px; border: 1px solid #f0d58a; border-left: 4px solid #d9a400; border-radius: 8px; background: #fff8e1; }
+.prose aside.note p:last-child { margin-bottom: 0; }
 .prose img { max-width: 100%; border-radius: 8px; }
 .prose blockquote { border-left: 3px solid var(--red); margin: 1em 0; padding: .2em 1em; color: var(--muted); }
 .prose table { border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 14px; }

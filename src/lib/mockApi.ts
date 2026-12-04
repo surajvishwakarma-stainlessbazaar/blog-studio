@@ -1,7 +1,8 @@
 // Demo mode: a fake in-browser API so every screen can be tried without the NestJS backend.
 // Posts are kept in localStorage; images become data URLs.
 
-import type { BlogPost, BlogPostInput, PostListResult, UploadKind } from "./types";
+import { ApiError } from "./errors";
+import type { BlogPost, BlogPostInput, BlogPostUpdate, PostListResult, UploadKind } from "./types";
 
 const STORE_KEY = "sb_blog_demo_posts";
 export const DEMO_TOKEN = "demo";
@@ -106,25 +107,32 @@ export const mockApi = {
       readMinutes: readMinutes(input.html),
     };
     save([post, ...posts]);
-    return delay(post);
+    return delay({ ...post, warnings: [] });
   },
 
-  updatePost: async (id: string | number, input: Partial<BlogPostInput>) => {
+  updatePost: async (id: string | number, { expectedUpdatedAt, ...input }: BlogPostUpdate) => {
     const posts = load();
     const i = posts.findIndex((p) => String(p.id) === String(id));
     if (i < 0) throw new Error("Post not found");
-    const now = new Date().toISOString();
     const prev = posts[i];
+    // Like the API: refuse when someone else saved after the editor loaded the post (to the second)
+    const sec = (d?: string) => Math.floor(new Date(d ?? 0).getTime() / 1000);
+    if (expectedUpdatedAt && sec(expectedUpdatedAt) !== sec(prev.updatedAt)) {
+      throw new ApiError("Someone else changed this post after you opened it. Reload it to see their changes, then save again.", 409);
+    }
+    // Whole seconds, like the MySQL TIMESTAMP column; at least one second later so a quick second save still differs
+    const now = new Date(Math.max(Date.now(), (sec(prev.updatedAt) + 1) * 1000)).toISOString().replace(/\.\d+Z$/, ".000Z");
     const post: BlogPost = {
       ...prev,
       ...input,
       updatedAt: now,
-      publishedAt: input.status === "published" ? (prev.publishedAt ?? now) : input.status === "draft" ? null : prev.publishedAt,
+      // Like the API: set the first time it is published, kept after unpublishing (so the slug stays locked)
+      publishedAt: input.status === "published" ? (prev.publishedAt ?? now) : (prev.publishedAt ?? null),
       readMinutes: readMinutes(input.html ?? prev.html),
     };
     posts[i] = post;
     save(posts);
-    return delay(post);
+    return delay({ ...post, warnings: [] });
   },
 
   deletePost: async (id: string | number) => {

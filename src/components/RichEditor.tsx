@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { EditorContent, Node, mergeAttributes, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
@@ -9,9 +9,32 @@ import TableHeader from "@tiptap/extension-table-header";
 import TableCell from "@tiptap/extension-table-cell";
 import { api } from "../lib/api";
 import { IMAGE_TYPES, LIMITS } from "../lib/constants";
+import { measureFile, toImageSize } from "../lib/imageSize";
 
-// Only the tags the API keeps: h2, h3, p, strong, em, lists, links, images, tables, blockquote, br.
-// Anything else pasted in (fonts, colours, scripts) is dropped by the editor schema.
+// Only the tags the API keeps: h2, h3, p, strong, em, lists, links, images, tables, blockquote, br,
+// and the note box (aside class="note"). Anything else pasted in (fonts, colours, scripts) is dropped by the editor schema.
+
+// Images keep their pixel size: the website reserves the space from width/height
+const sizeAttr = (name: "width" | "height") => ({
+  default: null,
+  parseHTML: (el: HTMLElement) => el.getAttribute(name),
+  renderHTML: (attrs: Record<string, unknown>) => (attrs[name] ? { [name]: attrs[name] } : {}),
+});
+const SizedImage = Image.extend({
+  addAttributes() {
+    return { ...this.parent?.(), width: sizeAttr("width"), height: sizeAttr("height") };
+  },
+});
+
+// The website's note box: <aside class="note"> around one or more paragraphs
+const Note = Node.create({
+  name: "note",
+  group: "block",
+  content: "paragraph+",
+  defining: true,
+  parseHTML: () => [{ tag: "aside.note" }],
+  renderHTML: ({ HTMLAttributes }) => ["aside", mergeAttributes(HTMLAttributes, { class: "note" }), 0],
+});
 
 interface Props {
   value: string;
@@ -26,7 +49,8 @@ export function RichEditor({ value, onChange }: Props) {
       StarterKit.configure({ heading: { levels: [2, 3] }, code: false, codeBlock: false, strike: false, horizontalRule: false }),
       Link.configure({ openOnClick: false, autolink: false, HTMLAttributes: { rel: null, target: null } }),
       // base64 images only exist in demo mode; the sanitiser removes them otherwise
-      Image.configure({ inline: false, allowBase64: true }),
+      SizedImage.configure({ inline: false, allowBase64: true }),
+      Note,
       Table.configure({ resizable: false }),
       TableRow,
       TableHeader,
@@ -50,8 +74,9 @@ export function RichEditor({ value, onChange }: Props) {
     const alt = prompt("Describe the image (alt text, required):")?.trim();
     if (!alt) return alert("Alt text is required.");
     try {
-      const url = await api.uploadImage(file, "inline");
-      editor.chain().focus().setImage({ src: url, alt }).run();
+      const [url, size] = await Promise.all([api.uploadImage(file, "inline"), measureFile(file)]);
+      const attrs = { src: url, alt, ...(size ? toImageSize(size) : {}) };
+      editor.chain().focus().setImage(attrs as { src: string; alt: string }).run();
     } catch (err) {
       alert((err as Error).message);
     }
@@ -109,6 +134,7 @@ function Toolbar({ editor, onImage }: { editor: Editor; onImage: () => void }) {
       {btn("• List", editor.isActive("bulletList"), () => editor.chain().focus().toggleBulletList().run())}
       {btn("1. List", editor.isActive("orderedList"), () => editor.chain().focus().toggleOrderedList().run())}
       {btn("Quote", editor.isActive("blockquote"), () => editor.chain().focus().toggleBlockquote().run())}
+      {btn("Note", editor.isActive("note"), () => editor.chain().focus().toggleWrap("note").run(), "Note box (yellow box on the website)")}
       <span className="tb-sep" />
       {btn("Image", false, onImage)}
       {btn("Table", inTable, () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(), "Insert table")}
