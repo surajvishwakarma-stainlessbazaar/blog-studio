@@ -63,7 +63,8 @@ async function requestEnvelope<T>(path: string, init: RequestInit = {}, token = 
     res = await fetch(`${API_URL}${path}`, {
       ...init,
       headers: {
-        "Content-Type": "application/json",
+        // FormData (image upload) sets its own multipart Content-Type with the boundary
+        ...(init.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...init.headers,
       },
@@ -118,15 +119,19 @@ const realApi = {
 
   deletePost: (id: string | number) => request<unknown>(`/blog-studio/posts/${id}`, { method: "DELETE" }),
 
-  /** Gets a presigned URL, PUTs the file straight to S3, returns the public CDN URL. */
+  /** Sends the image to the API, which stores it in S3 under blog/ and returns its public CDN URL. */
   uploadImage: async (file: File, kind: UploadKind): Promise<string> => {
-    const { uploadUrl, publicUrl } = await request<{ uploadUrl: string; publicUrl: string }>("/blog-studio/uploads", {
-      method: "POST",
-      body: JSON.stringify({ kind, contentType: file.type, size: file.size }),
-    });
-    const put = await fetch(uploadUrl, { method: "PUT", body: file, headers: { "Content-Type": file.type } });
-    if (!put.ok) throw new ApiError(`Image upload failed (${put.status})`, put.status);
-    return publicUrl;
+    const form = new FormData();
+    form.append("kind", kind);
+    form.append("file", file, file.name);
+    try {
+      const { publicUrl } = await request<{ publicUrl: string }>("/blog-studio/uploads", { method: "POST", body: form });
+      return publicUrl;
+    } catch (err) {
+      // 413 here means the file is over the server's limit (not the post)
+      if (err instanceof ApiError && err.status === 413) throw new ApiError("The image is too large. Use a smaller WebP or JPEG image.", 413);
+      throw err;
+    }
   },
 };
 

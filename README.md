@@ -28,7 +28,8 @@ npm run dev              # http://localhost:5173
    - Type: `200 (Rewrite)`
 6. Optional: custom domain, e.g. `blog-studio.stainlessbazaar.com`.
 7. On the API set `BLOG_STUDIO_ORIGIN` to the Amplify URL / custom domain so CORS allows it.
-8. S3 bucket CORS must allow `PUT` from the same origin (images are uploaded straight to S3 with presigned URLs).
+8. Images are sent to the API (`POST /blog-studio/uploads`, multipart), which stores them in S3 under `blog/`.
+   The bucket needs no CORS rule, but `blog/` must be publicly readable (or behind the CDN in `VITE_CDN_BASE_URL`).
 
 ## How to use
 1. Log in to the CRM, copy your access token, paste it on the Blog Studio login screen.
